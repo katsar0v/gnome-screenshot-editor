@@ -46,6 +46,21 @@ do_install() {
     glib-compile-schemas "$EXT_SRC/schemas" || die "could not compile the settings schema"
     echo "Compiled $EXT_SRC/schemas/gschemas.compiled"
 
+    # GNOME loads the extension's gettext domain (its UUID) from locale/.
+    # Translations are optional; the English strings work without gettext.
+    if command -v msgfmt >/dev/null 2>&1; then
+        local catalog lang target
+        for catalog in "$ROOT"/po/*.po; do
+            [[ -f "$catalog" ]] || continue
+            lang="$(basename "$catalog" .po)"
+            target="$EXT_SRC/locale/$lang/LC_MESSAGES"
+            mkdir -p "$target"
+            msgfmt --check -o "$target/$UUID.mo" "$catalog"
+        done
+    else
+        echo "Optional: install gettext and rerun install.sh to compile translations."
+    fi
+
     mkdir -p "$(dirname "$EXT_LINK")" "$APPS_DIR"
 
     if [[ -L "$EXT_LINK" ]]; then
@@ -73,7 +88,7 @@ do_install() {
 Installed. Next steps:
   1. On Wayland, log out and back in once so GNOME Shell discovers the new extension.
   2. Enable it:  gnome-extensions enable $UUID
-  3. Take a screenshot with Print; the editor opens on the saved file.
+  3. Press Print; use the pencil button to choose whether to open the editor.
 EOF
 }
 

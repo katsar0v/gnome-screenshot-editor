@@ -49,8 +49,24 @@ const sh = argv => {
     return p.get_exit_status();
 };
 
-// Print → screenshot UI → full-screen capture via Return.
-async function printCapture(mode = null) {
+// Find the control by its native icon, not private extension fields.
+const toggleState = () => ev(`const ui = Main.screenshotUI;
+    const buttons = ui._showPointerButtonContainer.get_children()
+        .filter(b => b !== ui._showPointerButton && b.icon_name === 'document-edit-symbolic');
+    return {count: buttons.length, checked: buttons[0]?.checked,
+        visible: buttons[0]?.visible, pointer: ui._showPointerButton.checked};`);
+const clickToggle = () => ev(`const ui = Main.screenshotUI;
+    const button = ui._showPointerButtonContainer.get_children()
+        .find(b => b !== ui._showPointerButton && b.icon_name === 'document-edit-symbolic');
+    const [x, y] = button.get_transformed_position();
+    const [w, h] = button.get_transformed_size();
+    await T.click(x + w / 2, y + h / 2); return 1;`);
+const clickCapture = () => ev(`const button = Main.screenshotUI._captureButton;
+    const [x, y] = button.get_transformed_position();
+    const [w, h] = button.get_transformed_size();
+    await T.click(x + w / 2, y + h / 2); return 1;`);
+
+async function openCapture(mode = null) {
     if (mode === null)
         await key('Print');
     else
@@ -58,6 +74,12 @@ async function printCapture(mode = null) {
     const opened = await waitFor(() => ev('return Main.screenshotUI.visible;'), 4000);
     await sleep(600);
     await ev('Main.screenshotUI._screenButton.checked = true; return 1;');
+    return opened;
+}
+
+// Print → screenshot UI → full-screen capture via Return.
+async function printCapture(mode = null) {
+    const opened = await openCapture(mode);
     await key('Return');
     return opened;
 }
@@ -77,6 +99,46 @@ run(async () => {
     await ev('Main.overview.hide(); return 1;');
     await waitFor(overviewHidden, 5000);
     check('shell D-Bus name owned by extension', await nameOwned());
+
+    // --- 0. Per-capture choice -------------------------------------------------
+    check('Print opens the screenshot UI', await openCapture());
+    const toggle = await toggleState();
+    check('one visible pencil, checked by default', toggle.count === 1 && toggle.visible && toggle.checked, toggle);
+    // Match pointer position and let hover effects settle in both images.
+    await ev('await T.move(100, 100); return 1;');
+    await sleep(1000);
+    await shot('00-pencil-on');
+    await clickToggle();
+    const off = await toggleState();
+    check('clicking pencil changes only the edit choice',
+        !off.checked && off.pointer === toggle.pointer, off);
+    await ev('await T.move(100, 100); return 1;');
+    await sleep(1000);
+    await shot('00-pencil-off');
+    const plainBefore = pics();
+    await ev("St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, 'x'); return 1;");
+    await resetNotes();
+    await clickCapture();
+    check('pencil off: screenshot saved', await waitFor(() => pics().length === plainBefore.length + 1));
+    await sleep(2500);
+    check('pencil off: no editor', (await editors()).length === 0);
+    check('pencil off: PNG remains on GNOME clipboard', !!(await ev('return await T.clipboardPng();')));
+    const plainNotes = await notes();
+    check('pencil off: capture notification kept', plainNotes.length === 1 && !withdrawn(plainNotes[0]), plainNotes);
+
+    await openCapture();
+    check('opening again resets to preference', (await toggleState()).checked);
+    // Mode switches must hide the pencil without changing its state.
+    if (await ev('return Main.screenshotUI._castButton.visible;')) {
+        await ev('Main.screenshotUI._castButton.checked = true; return 1;');
+        check('recording mode hides pencil', !(await toggleState()).visible);
+        await ev('Main.screenshotUI._shotButton.checked = true; return 1;');
+        check('return to screenshot mode restores pencil', (await toggleState()).visible);
+    } else {
+        print('SKIP  screencast switch (not available in this shell)');
+    }
+    await key('Escape');
+    await waitFor(() => ev('return !Main.screenshotUI.visible;'));
 
     // --- 1. Print opens the editor --------------------------------------------
     let before = pics();
@@ -215,6 +277,11 @@ run(async () => {
         check(`${label}: GNOME's notification is kept`, shown.length === n && !shown.some(withdrawn), shown);
     }
 
+    await openCapture(2);
+    check('portal mode hides pencil', !(await toggleState()).visible);
+    await key('Escape');
+    await waitFor(() => ev('return !Main.screenshotUI.visible;'));
+
     // Real portal call: xdg-desktop-portal → InteractiveScreenshot (mode 2).
     const portal = Gio.Subprocess.new(['gdbus', 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop',
         '--object-path', '/org/freedesktop/portal/desktop', '--method', 'org.freedesktop.portal.Screenshot.Screenshot',
@@ -236,11 +303,13 @@ run(async () => {
     sh(['gnome-extensions', 'disable', 'screenshot-editor@katsarov.info']);
     await sleep(800);
     check('disable releases the D-Bus name', !(await nameOwned()));
+    check('disable removes pencil from native UI', (await toggleState()).count === 0);
     await printCapture(); await sleep(2500);
     check('disabled: Print does not open the editor', (await editors()).length === 0);
     sh(['gnome-extensions', 'enable', 'screenshot-editor@katsarov.info']);
     await sleep(800);
     check('re-enable owns the name again', await nameOwned());
+    check('re-enable adds exactly one pencil', (await toggleState()).count === 1);
     await printCapture();
     check('re-enabled: Print opens the editor', await waitFor(async () => (await editors()).length === 1));
     await sleep(1000);
@@ -304,6 +373,15 @@ run(async () => {
     check('sound back on after re-enabling', (await sounds()) === 1);
 
     await setKey('keep-screenshots', false);
+    await openCapture();
+    await clickToggle();
+    before = pics();
+    await clickCapture();
+    check('keep off + pencil off: GNOME saves normally',
+        await waitFor(() => pics().length === before.length + 1));
+    await sleep(2500);
+    check('keep off + pencil off: file kept and editor absent',
+        pics().length === before.length + 1 && (await editors()).length === 0);
     before = pics();
     check('keep off: editor opens', await openEditor());
     let fresh = pics().filter(n => !before.includes(n));
@@ -342,6 +420,18 @@ run(async () => {
     check('open-editor off: no editor, GNOME still saves', (await editors()).length === 0 && pics().length === before.length + 1);
     const offNotes = await notes();
     check('open-editor off: GNOME\'s notification is kept', offNotes.length === 1 && !withdrawn(offNotes[0]), offNotes);
+    // A one-shot opt-in works even when the preference is off.
+    await openCapture();
+    check('open-editor off: pencil starts unchecked', !(await toggleState()).checked);
+    await clickToggle();
+    check('click enables pencil', (await toggleState()).checked);
+    await clickCapture();
+    check('open-editor off: one-shot opt-in opens editor', await waitFor(async () => (await editors()).length === 1));
+    await closeEditor();
+    await openCapture();
+    check('one-shot opt-in does not persist', !(await toggleState()).checked);
+    await key('Escape');
+    await waitFor(() => ev('return !Main.screenshotUI.visible;'));
     await setKey('open-editor', true);
 
     await setKey('close-after-copy', true);

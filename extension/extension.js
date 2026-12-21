@@ -2,14 +2,14 @@
 //
 // Screenshot Editor
 //
-// Opens a separate annotation editor on every screenshot taken with GNOME
+// Optionally opens a separate annotation editor on screenshots taken with GNOME
 // Shell's own screenshot UI (Print key, quick-settings button).
 //
 // Why this is safe for the shell:
-//  - GNOME's screenshot code is not patched. The extension connects to the
-//    public 'screenshot-taken' signal of Main.screenshotUI, which GNOME emits
-//    after the PNG has been written to disk and put on the clipboard.
-//  - The one override is optional: with the "play-sound" setting off,
+//  - The extension adds a toggle to GNOME's screenshot UI and snapshots its
+//    state when a save starts. GNOME still saves the PNG and copies it to
+//    the clipboard; the extension reacts to the 'screenshot-taken' signal.
+//  - With the "play-sound" setting off,
 //    Meta.SoundPlayer.play_from_theme() skips the 'screen-capture' sound.
 //    InjectionManager restores the original on disable.
 //  - The editor is a separate process (a desktop-file launch, or a plain
@@ -26,7 +26,8 @@
 //    when "keep-screenshots" is off); and NotifySaved(s), which shows the
 //    saved notification.
 //  - Everything is undone in disable(): signal handler, pending timeout,
-//    sound override, pending thumbnail loads, D-Bus object and bus name.
+//    method overrides, capture toggle, pending thumbnail loads, D-Bus object
+//    and bus name.
 
 import Cogl from 'gi://Cogl';
 import GdkPixbuf from 'gi://GdkPixbuf';
@@ -38,6 +39,9 @@ import St from 'gi://St';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import * as Screenshot from 'resource:///org/gnome/shell/ui/screenshot.js';
+
+import {CaptureRequests} from './captureRequests.js';
 
 Gio._promisify(Gio.File.prototype, 'read_async');
 Gio._promisify(GdkPixbuf.Pixbuf, 'new_from_stream_at_scale_async', 'new_from_stream_finish');
@@ -53,6 +57,10 @@ const LAUNCH_DELAY_MS = 0;
 // (InteractiveScreenshot) uses SCREENSHOT_ONLY, and the mode is never reset
 // after open(), so only SCREENSHOT means "the user pressed Print".
 const UI_MODE_SCREENSHOT = 0;
+
+// Keep in-flight saves across disable/re-enable, so overlapping saves are
+// not attributed to the newly enabled selector.
+const captureRequests = new CaptureRequests();
 
 // The sound GNOME plays in captureScreenshot() and the screenshot D-Bus API.
 const SHUTTER_SOUND = 'screen-capture';
@@ -255,7 +263,6 @@ export default class ScreenshotEditorExtension extends Extension {
     enable() {
         this._settings = this.getSettings(SCHEMA_ID);
         this._pendingLaunches = new Set();
-        this._warnedNoMode = false;
 
         Main.screenshotUI.connectObject(
             'screenshot-taken', (_ui, file) => this._onScreenshotTaken(file),
@@ -270,6 +277,8 @@ export default class ScreenshotEditorExtension extends Extension {
                 original.call(this, name, ...args);
             });
 
+        this._installCaptureToggle();
+
         try {
             this._service = new EditorService();
         } catch (e) {
@@ -281,6 +290,7 @@ export default class ScreenshotEditorExtension extends Extension {
 
     disable() {
         Main.screenshotUI.disconnectObject(this);
+        this._removeCaptureToggle();
 
         for (const id of this._pendingLaunches)
             GLib.Source.remove(id);
@@ -294,20 +304,112 @@ export default class ScreenshotEditorExtension extends Extension {
         this._settings = null;
     }
 
+    _installCaptureToggle() {
+        const ui = Main.screenshotUI;
+        const container = ui._showPointerButtonContainer;
+        const pointer = ui._showPointerButton;
+        if (!container || !pointer || pointer.get_parent() !== container ||
+            !ui._shotButton || typeof ui._currentMode !== 'number' ||
+            typeof Screenshot.Tooltip !== 'function' ||
+            typeof Object.getPrototypeOf(ui)._saveScreenshot !== 'function') {
+            console.warn('Screenshot Editor: capture toggle unavailable; using preferences');
+            return;
+        }
+
+        this._captureSignals = [];
+        this._captureInjections = new InjectionManager();
+        try {
+            const label = this.gettext('Edit after capturing');
+            const button = new St.Button({
+                style_class: 'screenshot-ui-show-pointer-button',
+                icon_name: 'document-edit-symbolic',
+                accessible_name: label,
+                toggle_mode: true,
+                can_focus: true,
+                checked: this._settings.get_boolean('open-editor'),
+            });
+            this._captureToggle = button;
+            const owner = {};
+            this._captureOwner = owner;
+
+            const syncVisibility = () => {
+                button.visible = ui._currentMode === UI_MODE_SCREENSHOT && ui._shotButton.checked;
+                if (!button.visible)
+                    this._captureTooltip?.close();
+            };
+            const connect = (actor, signal, callback) => {
+                this._captureSignals.push([actor, actor.connect(signal, callback)]);
+            };
+            container.insert_child_below(button, pointer);
+            this._captureTooltip = new Screenshot.Tooltip(button, {
+                text: label,
+                style_class: 'screenshot-ui-tooltip',
+                visible: false,
+            });
+            ui.add_child(this._captureTooltip);
+
+            connect(ui, 'notify::visible', () => {
+                if (ui.visible) {
+                    button.checked = this._settings.get_boolean('open-editor');
+                    syncVisibility();
+                } else {
+                    this._captureTooltip?.close();
+                }
+            });
+            connect(ui._shotButton, 'notify::checked', syncVisibility);
+            syncVisibility();
+
+            // The overlay closes before the asynchronous PNG save finishes.
+            // Read the choice at save time, not when screenshot-taken arrives.
+            this._captureInjections.overrideMethod(Object.getPrototypeOf(ui), '_saveScreenshot',
+                original => async function (...args) {
+                    const request = captureRequests.begin(owner,
+                        this._currentMode === UI_MODE_SCREENSHOT && button.checked);
+                    try {
+                        return await original.apply(this, args);
+                    } finally {
+                        captureRequests.end(request);
+                    }
+                });
+        } catch (e) {
+            console.error('Screenshot Editor: could not install capture toggle', e);
+            this._removeCaptureToggle();
+        }
+    }
+
+    _removeCaptureToggle() {
+        this._captureInjections?.clear();
+        this._captureInjections = null;
+
+        for (const [actor, id] of this._captureSignals ?? [])
+            actor.disconnect(id);
+        this._captureSignals = [];
+
+        // The native Tooltip listens to the button's hover signal and owns
+        // a delayed show. Destroy the button, then cancel any pending tooltip.
+        this._captureToggle?.destroy();
+        this._captureToggle = null;
+        this._captureOwner = null;
+        this._captureTooltip?.close();
+        this._captureTooltip?.remove_all_transitions();
+        this._captureTooltip?.destroy();
+        this._captureTooltip = null;
+    }
+
     _onScreenshotTaken(file) {
         try {
-            if (!file || !this._settings.get_boolean('open-editor'))
+            if (!file)
                 return;
 
-            const mode = Main.screenshotUI._currentMode;
-            if (typeof mode !== 'number') {
-                if (!this._warnedNoMode) {
-                    console.warn('Screenshot Editor: screenshotUI._currentMode is unavailable; ' +
-                                 'opening the editor for every screenshot, including portal ones');
-                    this._warnedNoMode = true;
-                }
-            } else if (mode !== UI_MODE_SCREENSHOT) {
-                return;
+            if (this._captureToggle) {
+                if (!captureRequests.shouldOpen(this._captureOwner))
+                    return;
+            } else {
+                // Older or incompatible shell: retain the preferences-based
+                // path, but never guess that an unknown capture mode is safe.
+                if (Main.screenshotUI._currentMode !== UI_MODE_SCREENSHOT ||
+                    !this._settings.get_boolean('open-editor'))
+                    return;
             }
 
             // Its banner would cover the editor's Copy and Save buttons.

@@ -1,0 +1,22 @@
+# Spanish translations for Screenshot Editor.
+# SPDX-License-Identifier: GPL-2.0-or-later
+msgid ""
+msgstr ""
+"Project-Id-Version: Screenshot Editor\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: extension/extension.js
+msgid "Edit after capturing"
+msgstr "Editar tras capturar"
+
+#: extension/prefs.js
+msgid "Open the Editor by Default"
+msgstr "Abrir el editor por defecto"
+
+#: extension/prefs.js
+msgid "Initial state of the edit toggle in the screenshot UI"
+msgstr "Estado inicial del botón de edición en la interfaz de captura"

@@ -1,10 +1,11 @@
 # Screenshot Editor for GNOME Shell
 
 Take a screenshot the normal GNOME way (Print, or the screenshot button in
-the top-bar menu) and an annotation editor opens on it: arrows, shapes, text,
-step numbers, highlighter, blur and crop. Copy the result to the clipboard
-or save it next to the original. GNOME's own shortcut and screenshot UI stay
-exactly as they are.
+the top-bar menu) and optionally open it in an annotation editor: arrows,
+shapes, text, step numbers, highlighter, blur and crop. Copy the result to the clipboard
+or save it next to the original. Use the pencil button next to the pointer
+toggle to choose whether to edit the next screenshot. GNOME's own shortcut,
+file saving and clipboard behavior remain unchanged.
 
 ![The editor after a Print screenshot](docs/screenshot.png)
 
@@ -14,13 +15,15 @@ exactly as they are.
 - `gjs`, GTK 4 and libadwaita 1.5 GObject introspection data. On Ubuntu:
   `sudo apt install gjs gir1.2-gtk-4.0 gir1.2-adw-1`
 - Optional: `wl-clipboard`, used for Copy if the extension is not running
+- Optional: `gettext`, used by the installer to compile translations
 
 ## How it hooks in
 
 A small GNOME Shell extension listens to the `screenshot-taken` signal of
 `Main.screenshotUI`. GNOME emits it after the PNG is saved to
-`~/Pictures/Screenshots` and copied to the clipboard. GNOME's screenshot code
-is not patched; the extension launches the editor (a separate GTK4 /
+`~/Pictures/Screenshots` and copied to the clipboard. The extension adds a native
+toggle and records its state at the start of GNOME's asynchronous save; the original save method
+is still called unchanged. It launches the editor (a separate GTK4 /
 libadwaita process in `extension/editor/`) on the saved file.
 
 GNOME also shows a "Screenshot captured" notification, whose banner would
@@ -32,12 +35,16 @@ not open the editor keep GNOME's notification.
 
 | Screenshot method | Opens the editor |
 | --- | --- |
-| Print, or the quick-settings screenshot button | yes |
+| Print, or the quick-settings screenshot button | when the pencil is enabled |
 | Shift+Print, Alt+Print (direct screen/window capture) | no |
 | Portal screenshots requested by other apps | no |
 
 The portal reuses the same UI, so the extension checks the private
 `screenshotUI._currentMode` and only reacts to the plain screenshot mode.
+The pencil is hidden in portal and screen recording modes. Each new opening
+starts with the Open the Editor by Default preference; changing the pencil
+does not change that preference. When the choice cannot be attributed to an
+individual capture (overlapping saves), the editor is not opened.
 
 The extension also exports a D-Bus service for the editor,
 `info.katsarov.ScreenshotEditor.Shell` on `/info/katsarov/ScreenshotEditor/Shell`:
@@ -79,14 +86,15 @@ Open them from the editor's menu (**Preferences**), the Extensions app, or
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Open the Editor | on | Turn the editor off without disabling the extension. |
+| Open the Editor by Default | on | Initial state of the pencil button, or the automatic opening behavior if the toggle is unavailable. |
 | Shutter Sound | on | Off mutes GNOME's screenshot sound for every screenshot, including Shift+Print and Alt+Print. Other system sounds are unaffected. |
 | Keep Screenshot Files | on | Off: the screenshot is deleted from the Screenshots folder (and from recent files) when you close the editor without saving. Save then writes over GNOME's file instead of creating `-edited.png`. The copied image stays on the clipboard. |
 | Close After Copying | off | Copy (Ctrl+C) also closes the editor. |
 
 "Keep Screenshot Files" only applies to screenshots the extension itself opened
-in the editor; an image you open by hand is never deleted. Shift+Print and
-Alt+Print never open the editor, so GNOME keeps those files as usual.
+in the editor; captures with the pencil off and images opened by hand are
+never deleted by the editor. Shift+Print and Alt+Print never open the editor,
+so GNOME keeps those files as usual.
 
 From the command line:
 
@@ -112,11 +120,9 @@ GSETTINGS_BACKEND=memory gnome-shell --nested --wayland &
 GSETTINGS_BACKEND=memory gnome-extensions enable screenshot-editor@katsarov.info
 ```
 
-Trigger the hook by hand from Looking Glass (`Alt+F2`, `lg`, Evaluator tab):
-
-```js
-Main.screenshotUI.emit('screenshot-taken', Gio.File.new_for_path('/path/to/screenshot.png'))
-```
+Test the hook by taking a real screenshot. Emitting `screenshot-taken` by
+hand outside of a pending save is ignored when the toggle
+is available.
 
 Logs:
 
@@ -136,14 +142,31 @@ session bus, data and Pictures directory (your session is not touched):
 tests/e2e/run.sh          # KEEP=1 keeps the temp dir with a screenshot per step
 ```
 
-It presses Print, captures, draws with every main tool, checks Copy (including
-after the editor closes), crop, Save, the close prompt, that GNOME's
+It checks the pencil control, its per-capture state, default preference,
+visibility and removal on disable, then presses Print, captures, draws with
+every main tool, checks Copy (including after the editor closes), crop, Save,
+the close prompt, that GNOME's
 notification is withdrawn only for screenshots that open the editor and Save
 shows its own, that Shift+Print, Alt+Print and a real portal screenshot do not
 open the editor, that disabling
 the extension releases its D-Bus name, and every setting. Services the test
 bus starts on demand (dconf, portals, the preferences window) also get the
 test display and folders.
+
+The runner uses an English UTF-8 locale to keep screenshot paths and labels
+deterministic on localized desktops. It also clears inherited IBus address
+variables before creating the private bus and assigns the test session its own
+IBus address file. Neither change alters the normal desktop's environment.
+
+The capture-request bookkeeping can also be tested without a running shell:
+
+```sh
+gjs -m tests/unit/captureRequests.js
+```
+
+Translations for the new controls live in `po/*.po`. Install `gettext` and
+rerun `./install.sh` to compile them into the extension's locale directory.
+English is the fallback language; this does not translate the existing editor.
 
 ## Editor features
 
@@ -177,9 +200,11 @@ opens; Copy replaces it with the annotated image.
 ## Notes
 
 This is not published on extensions.gnome.org: the extension starts a bundled
-application and reads the private `screenshotUI._currentMode`, which the
-review guidelines discourage. Install it from this repository instead. If a GNOME update removes that field, the
-extension logs one warning and opens the editor for portal screenshots too.
+application and uses private screenshot UI fields and the `_saveScreenshot`
+method, which the review guidelines discourage. Install it from this
+repository instead. If the toggle cannot be installed, the extension logs
+a warning and falls back to the preference in the known screenshot mode.
+An unknown mode does not open the editor automatically.
 
 The extension only declares the default `user` session mode, so it is inactive
 on the lock screen.
@@ -207,7 +232,8 @@ on the lock screen.
   again (it compiles the settings schema), then log out and back in.
 - **After a GNOME upgrade:** add the new version to `shell-version` in
   `extension/metadata.json` and re-check the `screenshot-taken` signal and
-  `_currentMode` in the new `screenshot.js`.
+  the capture toggle's private UI fields, tooltip and `_saveScreenshot` in
+  the new `screenshot.js`.
 
 ## License
 

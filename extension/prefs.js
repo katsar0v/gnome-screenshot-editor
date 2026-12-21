@@ -30,17 +30,16 @@ export default class ScreenshotEditorPreferences extends ExtensionPreferences {
             title: 'Taking Screenshots',
             description: 'Print and the screenshot button in the top-bar menu keep working as usual.',
         });
-        addSwitch(capture, 'open-editor', 'Open the Editor',
-            'Annotate each screenshot right after it is taken');
+        addSwitch(capture, 'open-editor', this.gettext('Open the Editor by Default'),
+            this.gettext('Initial state of the edit toggle in the screenshot UI'));
         addSwitch(capture, 'play-sound', 'Shutter Sound',
             'Applies to all screenshots, including Shift+Print and Alt+Print');
         page.add(capture);
 
         const editor = new Adw.PreferencesGroup({title: 'Editor'});
-        const keep = addSwitch(editor, 'keep-screenshots', 'Keep Screenshot Files',
+        addSwitch(editor, 'keep-screenshots', 'Keep Screenshot Files',
             'When off, a screenshot is deleted from the Screenshots folder when you close the ' +
             'editor without saving. The copied image stays on the clipboard.');
-        settings.bind('open-editor', keep, 'sensitive', Gio.SettingsBindFlags.GET);
         addSwitch(editor, 'close-after-copy', 'Close After Copying',
             'Copy (Ctrl+C) also closes the editor');
         page.add(editor);

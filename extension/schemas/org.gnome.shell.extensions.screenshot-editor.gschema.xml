@@ -4,8 +4,8 @@
           path="/org/gnome/shell/extensions/screenshot-editor/">
     <key name="open-editor" type="b">
       <default>true</default>
-      <summary>Open the editor after a screenshot</summary>
-      <description>Open screenshots taken with Print or the quick-settings screenshot button in the annotation editor.</description>
+      <summary>Open the editor by default</summary>
+      <description>Initial state of the edit toggle for screenshots taken with Print or the quick-settings screenshot button.</description>
     </key>
     <key name="play-sound" type="b">
       <default>true</default>

@@ -6,10 +6,15 @@
 #   KEEP=1 tests/e2e/run.sh   keep it (screenshots of each step are in shots/)
 #   tests/e2e/run.sh FILE.js  run another scenario in the same environment
 set -u
+# The scenario expects English screenshot paths and UI labels. Set the
+# locale before starting the private bus, not in the user's session.
+export LC_ALL=C.UTF-8 LANG=C.UTF-8 LANGUAGE=en
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$HERE/../.." && pwd -P)"
 
 if [[ -z "${E2E_INNER:-}" ]]; then
+    # Do not let the private bus inherit the desktop's IBus connection.
+    unset IBUS_ADDRESS IBUS_ADDRESS_FILE
     exec dbus-run-session -- env E2E_INNER=1 "$0" "$@"
 fi
 
@@ -27,6 +32,9 @@ XBEL
 export XDG_DATA_HOME="$E2E_DIR/data" XDG_CONFIG_HOME="$E2E_DIR/config"
 export XDG_CACHE_HOME="$E2E_DIR/cache" XDG_STATE_HOME="$E2E_DIR/state"
 export WAYLAND_DISPLAY="wl-e2e-$$"
+# IBus can inherit an explicit address file rather than using XDG_CONFIG_HOME.
+# Keep the address of any test instance inside the throwaway directory.
+export IBUS_ADDRESS_FILE="$E2E_DIR/config/ibus/bus/address"
 unset DISPLAY GSETTINGS_BACKEND
 # Services the test bus starts on demand (dconf, Extensions preferences,
 # portals, the file manager) take their environment from the bus, not from
@@ -35,7 +43,7 @@ unset DISPLAY GSETTINGS_BACKEND
 # service then keeps settings in the test config folder, shared by the test
 # shell, the editor and the gsettings CLI.
 dbus-update-activation-environment XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME \
-    XDG_STATE_HOME WAYLAND_DISPLAY DISPLAY= \
+    XDG_STATE_HOME WAYLAND_DISPLAY IBUS_ADDRESS_FILE LC_ALL LANG LANGUAGE DISPLAY= \
     || { echo "could not isolate the test bus environment"; exit 1; }
 
 cleanup() {

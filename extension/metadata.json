@@ -7,5 +7,6 @@
   ],
   "version": 1,
   "url": "https://github.com/katsar0v/gnome-screenshot-editor",
+  "gettext-domain": "screenshot-editor@katsarov.info",
   "settings-schema": "org.gnome.shell.extensions.screenshot-editor"
 }
